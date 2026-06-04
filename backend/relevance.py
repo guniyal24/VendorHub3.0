@@ -740,12 +740,21 @@ def score_candidate_relevance(
     score = 50  # base
 
     # --- Product relevance ---
+    # Also check sources' query strings for product hits (a vendor found via a
+    # "bucket elevator" search query should not be penalised for having a sparse
+    # description that was extracted without full context).
+    source_query_texts = " ".join(
+        str(src.get("sourceQuery") or "")
+        for src in (candidate.get("sources") or [])
+    ).lower()
+    extended_text = f"{text} {source_query_texts}"
+
     product_hits = 0
     for term in intent.product_synonyms + intent.must_have_keywords:
-        if term.lower() in text:
+        if term.lower() in extended_text:
             product_hits += 1
     for term in intent.product_terms:
-        if term.lower() in text:
+        if term.lower() in extended_text:
             product_hits += 1
 
     if product_hits >= 2:
@@ -754,7 +763,10 @@ def score_candidate_relevance(
         score += 15
     else:
         # No product keyword match at all — strong signal of irrelevance
-        score -= 30
+        # BUT reduce the penalty if the candidate has a real domain (official website)
+        # since description may just be short
+        has_domain = bool(str(candidate.get("domain") or "").strip())
+        score -= 20 if has_domain else 30
         flags.append("no_product_match")
 
     # --- Capacity check ---
@@ -828,11 +840,21 @@ def gate_candidates(
     Apply the post-extraction relevance gate.
     Candidates below min_score are removed entirely.
     Remaining are sorted by smart_score descending.
+
+    Note: Candidates with a real (non-directory) domain get a lower effective
+    threshold (min_score - 10) because a real official website is a strong
+    signal of legitimacy even when the short description lacks keywords.
     """
     scored = [score_candidate_relevance(c, intent) for c in candidates]
 
-    # Remove clearly irrelevant
-    kept = [c for c in scored if c.get("_smart_score", 0) >= min_score]
+    # Remove clearly irrelevant — lower threshold for candidates with real domains
+    kept = []
+    for c in scored:
+        smart_score = c.get("_smart_score", 0)
+        has_real_domain = bool(str(c.get("domain") or "").strip())
+        effective_min = max(10, min_score - 10) if has_real_domain else min_score
+        if smart_score >= effective_min:
+            kept.append(c)
 
     # Sort: smart_score descending, then LLM confidence as tiebreaker
     kept.sort(key=lambda c: (-c.get("_smart_score", 0), -c.get("confidence", 0)))

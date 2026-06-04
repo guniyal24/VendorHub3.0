@@ -59,18 +59,20 @@ async def discover_suppliers(
     country = filters.get("country")
     industry = filters.get("industry")
 
+    settings = search.settings
+
     # =====================================================================
     # STAGE 1: INTENT EXTRACTION (deterministic + LLM-enriched)
     # =====================================================================
     if on_update:
-        await on_update({"status": "planning", "stage": "[Smart Search v2] Extracting structured intent from your query...", "progress": 5})
+        await on_update({"status": "planning", "stage": "[Smart Search v3] Extracting structured intent from your query...", "progress": 5})
 
     # 1a. Deterministic intent extraction (instant, no API cost)
     intent = extract_intent_deterministic(query, country, industry)
 
     # 1b. LLM query plan (enriches intent with product synonyms, search queries)
     if on_update:
-        await on_update({"status": "planning", "stage": "[Smart Search v2] AI is building a comprehensive search plan...", "progress": 10})
+        await on_update({"status": "planning", "stage": "[Smart Search v3] AI is building a comprehensive search plan...", "progress": 10})
     plan = await ai.create_query_plan(query, country, industry)
 
     # Merge LLM output into deterministic intent
@@ -118,7 +120,7 @@ async def discover_suppliers(
         if oem.strip()
     ]
 
-    queries = dedupe([
+    seed_queries = dedupe([
         *plan.searchQueries,          # LLM-generated queries come first
         *global_queries,
         *region_queries,
@@ -127,76 +129,138 @@ async def discover_suppliers(
         *fallback_queries(normalized),
     ])
 
-    search_count = min(len(queries), search.settings.max_discovery_queries)
-    if on_update:
-        await on_update({"status": "searching", "stage": f"[Smart Search v2] Running {search_count} targeted search queries...", "progress": 20, "queryPlan": plan.model_dump()})
+    budget = settings.max_discovery_queries
+    max_rounds = getattr(settings, "discovery_max_rounds", 3)
+    saturation_min_new = getattr(settings, "discovery_saturation_min_new", 8)
+    saturation_rate = getattr(settings, "discovery_saturation_rate", 0.12)
+    rerank_top = getattr(settings, "discovery_rerank_top", 60)
 
-    # =====================================================================
-    # STAGE 2: SEARCH EXECUTION
-    # Fix 1.1 — Run globally (geo=None). Country is embedded in the query
-    # text for region-specific queries but does NOT restrict Google's index.
-    # =====================================================================
-    results = await search.search_many(queries, geo=None)
-    total_raw = len(results)
+    all_results: List[Dict[str, Any]] = []
+    all_queries_used: List[str] = []
+    supplier_map: Dict[str, Dict[str, Any]] = {}
+    total_raw = 0
 
-    # =====================================================================
-    # STAGE 3: STRUCTURED FILTERING (removes junk before LLM sees it)
-    # =====================================================================
-    if on_update:
-        await on_update({"status": "filtering", "stage": f"[Smart Search v2] Applying structured filters to {total_raw} results...", "progress": 40})
-
-    # Legacy domain filters (backward compat)
-    results = [r for r in results if not is_tender_domain(r.get("domain", "")) and not is_news_domain(r.get("domain", ""))]
-
-    # New: Advanced multi-layer structured filter
-    results = structural_filter(results, intent)
-    total_after_filter = len(results)
-
-    # =====================================================================
-    # STAGE 4: SEMANTIC MATCHING + WEIGHTED RANKING
-    # =====================================================================
-    if on_update:
-        await on_update({"status": "ranking", "stage": f"[Smart Search v2] Ranking {total_after_filter} results by relevance...", "progress": 50})
-
-    results = rank_results(results, intent)
-
-    # Select only top-ranked results for LLM extraction (saves cost + improves quality)
-    top_results = select_top_results_for_extraction(results, max_to_extract=200)
-    total_top = len(top_results)
-
-    if on_update:
-        await on_update({
-            "status": "resolving",
-            "stage": f"[Smart Search v2] Extracting vendor names from top {total_top} results (from {total_raw} total)...",
-            "progress": 60,
-            "totalFound": total_raw,
-        })
-
-    # =====================================================================
-    # STAGE 5: LLM NAME EXTRACTION (on filtered + ranked results)
-    # =====================================================================
     # Build product_terms set from intent for Fix 2.3 (dynamic bad-start filter)
     product_terms_set: set = set(
         (getattr(intent, "product_terms", None) or []) +
         (plan.productTerms or [])
     )
 
-    supplier_map: Dict[str, Dict[str, Any]] = {}
-    ai_candidates = await ai.extract_supplier_names(top_results, plan)
-    for raw in ai_candidates:
-        candidate = clean_candidate(raw)
-        if candidate:
-            upsert_candidate(supplier_map, candidate, top_results, country, product_terms=product_terms_set)
+    # =====================================================================
+    # PHASE 3.1 — ITERATIVE AGENTIC DISCOVERY LOOP
+    # Strategy: seed → extract → propose next queries → repeat until
+    # new-vendor yield saturates OR hard query budget is exhausted.
+    # =====================================================================
+    round_queries = seed_queries[:budget]
+    queries_remaining = budget
 
-    # Heuristic candidates from top results only
-    for raw in heuristic_candidates(top_results, query, country, product_terms=product_terms_set):
-        upsert_candidate(supplier_map, raw, top_results, country, product_terms=product_terms_set)
+    for round_idx in range(max_rounds):
+        if not round_queries or queries_remaining <= 0:
+            break
+
+        batch = round_queries[:queries_remaining]
+        queries_remaining -= len(batch)
+        all_queries_used.extend(batch)
+
+        round_label = f"Round {round_idx + 1}/{max_rounds}"
+        if on_update:
+            await on_update({
+                "status": "searching",
+                "stage": f"[Smart Search v3] {round_label}: Running {len(batch)} queries (budget left: {queries_remaining})...",
+                "progress": 15 + round_idx * 15,
+                "queryPlan": plan.model_dump(),
+            })
+
+        # Execute search for this round's queries
+        round_results = await search.search_many(batch, geo=None)
+        total_raw += len(round_results)
+
+        # De-duplicate across rounds
+        seen_urls = {r.get("url") for r in all_results}
+        new_results = [r for r in round_results if r.get("url") not in seen_urls]
+        all_results.extend(new_results)
+
+        # Apply structural filter + ranking to new results
+        filtered = [r for r in new_results if not is_tender_domain(r.get("domain", "")) and not is_news_domain(r.get("domain", ""))]
+        filtered = structural_filter(filtered, intent)
+
+        if on_update:
+            await on_update({
+                "status": "filtering",
+                "stage": f"[Smart Search v3] {round_label}: Filtering {len(new_results)} new results → {len(filtered)} kept...",
+                "progress": 20 + round_idx * 15,
+            })
+
+        # =====================================================================
+        # PHASE 3.2 — HYBRID RETRIEVAL: LEXICAL RANKING + DENSE EMBEDDINGS + RRF
+        # =====================================================================
+        filtered = await hybrid_rank_results(filtered, intent, ai, query)
+
+        # Phase 4.3 — Listicle / directory-category harvesting
+        listicle_pages = getattr(settings, "listicle_harvest_pages", 8)
+        if listicle_pages > 0:
+            listicle_candidates = await harvest_listicles(
+                filtered, query, plan, ai, listicle_pages, product_terms_set, country
+            )
+            for raw in listicle_candidates:
+                candidate = clean_candidate(raw)
+                if candidate:
+                    upsert_candidate(supplier_map, candidate, filtered, country, product_terms=product_terms_set)
+
+        # LLM name extraction on top results
+        top_for_extraction = select_top_results_for_extraction(filtered, max_to_extract=200)
+        if on_update:
+            await on_update({
+                "status": "resolving",
+                "stage": f"[Smart Search v3] {round_label}: Extracting vendor names from {len(top_for_extraction)} results...",
+                "progress": 30 + round_idx * 15,
+                "totalFound": total_raw,
+            })
+
+        vendors_before = len(supplier_map)
+        ai_candidates = await ai.extract_supplier_names(top_for_extraction, plan)
+        for raw in ai_candidates:
+            candidate = clean_candidate(raw)
+            if candidate:
+                upsert_candidate(supplier_map, candidate, top_for_extraction, country, product_terms=product_terms_set)
+
+        # Heuristic candidates
+        for raw in heuristic_candidates(top_for_extraction, query, country, product_terms=product_terms_set):
+            upsert_candidate(supplier_map, raw, top_for_extraction, country, product_terms=product_terms_set)
+
+        vendors_after = len(supplier_map)
+        new_vendor_count = vendors_after - vendors_before
+
+        # Saturation check: stop early if yield has dried up
+        if round_idx > 0:
+            yield_rate = new_vendor_count / max(1, vendors_after)
+            if new_vendor_count < saturation_min_new or yield_rate < saturation_rate:
+                if on_update:
+                    await on_update({
+                        "status": "searching",
+                        "stage": f"[Smart Search v3] Discovery saturated ({new_vendor_count} new vendors, {yield_rate:.0%} yield). Finishing.",
+                        "progress": 70,
+                    })
+                break
+
+        # Propose next-round queries from what we've found (agentic expansion)
+        if round_idx < max_rounds - 1 and queries_remaining > 0:
+            current_suppliers = list(supplier_map.values())
+            next_qs = await ai.propose_next_queries(
+                query, plan, current_suppliers, all_queries_used, round_idx
+            )
+            # Filter out already-used queries
+            used_lower = {q.lower() for q in all_queries_used}
+            round_queries = [q for q in next_qs if q.lower() not in used_lower]
 
     # =====================================================================
-    # STAGE 6: POST-EXTRACTION RELEVANCE GATE
+    # STAGE FINAL: POST-EXTRACTION RELEVANCE GATE + DEDUP
     # =====================================================================
+    total_after_filter = len([r for r in all_results if not r.get("_hard_blocked")])
+    top_results_count = len(all_results)
+
     if on_update:
-        await on_update({"status": "scoring", "stage": f"[Smart Search v2] Applying relevance gate to {len(supplier_map)} candidates...", "progress": 85})
+        await on_update({"status": "scoring", "stage": f"[Smart Search v3] Applying relevance gate to {len(supplier_map)} candidates...", "progress": 85})
 
     suppliers = list(supplier_map.values())
 
@@ -209,6 +273,16 @@ async def discover_suppliers(
     # New: Advanced relevance gate (scores each candidate against structured intent)
     suppliers = gate_candidates(suppliers, intent, min_score=25)
 
+    # Phase 3.2 — LLM reranking of top candidates (cross-encoder style)
+    if len(suppliers) > rerank_top:
+        # Keep the top slice, rerank it with LLM, then append the rest
+        top_slice = suppliers[:rerank_top]
+        rest = suppliers[rerank_top:]
+        top_slice = await llm_rerank_candidates(top_slice, query, plan, ai)
+        suppliers = top_slice + rest
+    else:
+        suppliers = await llm_rerank_candidates(suppliers, query, plan, ai)
+
     suppliers = sorted(
         suppliers,
         key=lambda x: (-int(x.get("confidence", 0)), x["canonicalName"].lower()),
@@ -217,9 +291,225 @@ async def discover_suppliers(
     # Update plan with search statistics
     plan.totalSearchResults = total_raw
     plan.filteredSearchResults = total_after_filter
-    plan.topRankedResults = total_top
+    plan.topRankedResults = top_results_count
+    plan.algorithmVersion = "v3-agentic-hybrid"
 
     return {"queryPlan": plan.model_dump(), "suppliers": suppliers, "totalFound": total_raw}
+
+
+# ---------------------------------------------------------------------------
+# Phase 3.2 — Hybrid ranking: lexical + dense embeddings + RRF fusion
+# ---------------------------------------------------------------------------
+
+async def hybrid_rank_results(
+    results: List[Dict[str, Any]],
+    intent,
+    ai: Gemini,
+    query: str,
+) -> List[Dict[str, Any]]:
+    """
+    Fuse lexical ranking (TF-IDF/weighted) with dense embeddings via
+    Reciprocal Rank Fusion (RRF).
+
+    Falls back gracefully to pure lexical if embeddings fail.
+    """
+    if not results:
+        return results
+
+    # 1. Lexical rank (already weighted by intent)
+    lexical_ranked = rank_results(list(results), intent)
+    lexical_order = {r.get("url"): i for i, r in enumerate(lexical_ranked)}
+
+    # 2. Dense embedding rank (optional — falls back gracefully)
+    dense_order: Dict[str, int] = {}
+    try:
+        texts = [
+            f"{r.get('title', '')} {r.get('snippet', '')}".strip()[:512]
+            for r in results
+        ]
+        cache_keys = [str(r.get("url", "")) for r in results]
+        query_vec = await ai.embed_texts([query], cache_keys=["__query__:" + query])
+        if query_vec:
+            doc_vecs = await ai.embed_texts(texts, cache_keys=cache_keys)
+            if doc_vecs and len(doc_vecs) == len(results):
+                q = query_vec[0]
+                scores = [_cosine(q, d) for d in doc_vecs]
+                sorted_by_dense = sorted(
+                    range(len(results)),
+                    key=lambda i: scores[i],
+                    reverse=True,
+                )
+                for rank, idx in enumerate(sorted_by_dense):
+                    url = results[idx].get("url")
+                    if url:
+                        dense_order[url] = rank
+    except Exception:
+        pass  # Dense embedding failed — fall back to lexical only
+
+    # 3. RRF fusion
+    k = 60  # standard RRF constant
+    rrf_scores: Dict[str, float] = {}
+    for r in results:
+        url = r.get("url") or ""
+        lex_rank = lexical_order.get(url, len(results))
+        dense_rank = dense_order.get(url, len(results))
+        if dense_order:
+            # Both signals available
+            rrf_scores[url] = (1.0 / (k + lex_rank)) + (1.0 / (k + dense_rank))
+        else:
+            # Lexical only
+            rrf_scores[url] = 1.0 / (k + lex_rank)
+
+    results.sort(key=lambda r: rrf_scores.get(r.get("url") or "", 0.0), reverse=True)
+
+    # Attach combined score for downstream use
+    for r in results:
+        r["_rrf_score"] = rrf_scores.get(r.get("url") or "", 0.0)
+
+    return results
+
+
+def _cosine(a: List[float], b: List[float]) -> float:
+    """Dot product cosine similarity (vectors already normalised by Gemini)."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    return dot
+
+
+# ---------------------------------------------------------------------------
+# Phase 3.2 — LLM reranking of top candidate list
+# ---------------------------------------------------------------------------
+
+async def llm_rerank_candidates(
+    candidates: List[Dict[str, Any]],
+    query: str,
+    plan,
+    ai: Gemini,
+) -> List[Dict[str, Any]]:
+    """
+    Use the LLM's rerank_search_results method to re-score candidates.
+    Converts candidates to result-like dicts, reranks, then merges scores back.
+    Silently returns the input unchanged on any error.
+    """
+    if len(candidates) < 4:
+        return candidates
+
+    # Convert candidates to search-result-like dicts for the reranker
+    pseudo_results = [
+        {
+            "url": c.get("domain", "") or c.get("marketplaceUrl", ""),
+            "title": c.get("canonicalName", ""),
+            "snippet": (c.get("description") or "") + " " + (c.get("productFit") or ""),
+            "domain": c.get("domain", ""),
+        }
+        for c in candidates
+    ]
+
+    try:
+        score_map = await ai.rerank_search_results(query, plan, pseudo_results)
+    except Exception:
+        return candidates
+
+    if not score_map:
+        return candidates
+
+    for c in candidates:
+        url_key = c.get("domain", "") or c.get("marketplaceUrl", "")
+        if url_key and url_key in score_map:
+            llm_score = score_map[url_key]
+            # Blend: 50% LLM rerank score + 50% existing confidence
+            old_conf = c.get("confidence", 50)
+            c["confidence"] = max(10, min(100, int(llm_score * 0.5 + old_conf * 0.5)))
+
+    candidates.sort(key=lambda c: -c.get("confidence", 0))
+    return candidates
+
+
+# ---------------------------------------------------------------------------
+# Phase 4.3 — Listicle & directory-category harvesting
+# ---------------------------------------------------------------------------
+
+_LISTICLE_TITLE_RE = re.compile(
+    r"\b(?:top\s+\d+|best\s+\d+|\d+\s+(?:best|top)|list\s+of|complete\s+list|"
+    r"leading\s+manufacturers|directory|category|suppliers?\s+list|"
+    r"manufacturers?\s+in|vendors?\s+list)\b",
+    re.I,
+)
+
+_LISTICLE_DOMAINS: set = {
+    "indiamart.com", "tradeindia.com", "thomasnet.com", "kompass.com",
+    "europages.com", "alibaba.com", "globalsources.com", "made-in-china.com",
+    "exportersindia.com",
+}
+
+
+def _is_listicle(result: Dict[str, Any]) -> bool:
+    """Return True if this result looks like a multi-vendor listing page."""
+    title = str(result.get("title", "")).lower()
+    url = str(result.get("url", "")).lower()
+    domain = str(result.get("domain", "")).lower().removeprefix("www.")
+
+    # B2B marketplace category pages
+    if any(d in domain for d in _LISTICLE_DOMAINS):
+        return True
+
+    # Title pattern: "Top 15 ...", "Best 10 ...", "List of...", etc.
+    if _LISTICLE_TITLE_RE.search(title):
+        return True
+
+    # URL patterns: /category/, /products/, /suppliers/
+    if re.search(r"/(category|products?|suppliers?|manufacturers?|vendors?)/", url):
+        return True
+
+    return False
+
+
+async def harvest_listicles(
+    results: List[Dict[str, Any]],
+    query: str,
+    plan,
+    ai: Gemini,
+    max_pages: int,
+    product_terms: set,
+    country: Optional[str],
+) -> List[Dict[str, Any]]:
+    """
+    Detect multi-vendor listing pages in search results, scrape them, and
+    extract all vendor names.  Returns a flat list of raw candidate dicts.
+    """
+    from .scraper import Scraper
+    settings_obj = ai.settings
+    scraper = Scraper(settings_obj)
+
+    listicle_results = [r for r in results if _is_listicle(r)][:max_pages]
+    if not listicle_results:
+        return []
+
+    all_candidates: List[Dict[str, Any]] = []
+    sem = asyncio.Semaphore(3)
+
+    async def harvest_one(r: Dict[str, Any]) -> List[Dict[str, Any]]:
+        url = str(r.get("url", ""))
+        if not url:
+            return []
+        try:
+            async with sem:
+                content = await scraper.scrape_text(url, max_chars=14000)
+            if len(content) < 200:
+                return []
+            return await ai.extract_supplier_names_from_page(url, content, query, plan)
+        except Exception:
+            return []
+
+    batches = await asyncio.gather(*(harvest_one(r) for r in listicle_results))
+    for batch in batches:
+        for raw in batch:
+            candidate = clean_candidate(raw)
+            if candidate:
+                all_candidates.append(candidate)
+
+    return all_candidates
 
 
 def post_filter_suppliers(suppliers: List[Dict[str, Any]], plan: QueryPlan) -> List[Dict[str, Any]]:
@@ -884,16 +1174,64 @@ def first_int(value: Optional[str]) -> Optional[int]:
 
 
 def compute_score(sources: List[Dict[str, Any]], claims: List[Dict[str, Any]], certs: set, pages: List[Dict[str, Any]]) -> Dict[str, int]:
+    """
+    Phase 4.1 — Confidence from cross-source agreement.
+
+    A vendor's score rises with the number of *independent* corroborating
+    sources (own site + marketplace + directory + news), weighted by tier.
+    This replaces the flat "everything scores 58-62%" pattern.
+    """
     verified = sum(1 for c in claims if c.get("confidence") == "verified")
     likely = sum(1 for c in claims if c.get("confidence") == "likely")
     high_sources = sum(1 for s in sources if s.get("tier") == "high")
     med_sources = sum(1 for s in sources if s.get("tier") == "medium-high")
-    source_score = min(100, high_sources * 18 + med_sources * 9 + len(sources) * 2)
-    claim_score = min(100, verified * 15 + likely * 6 + len(claims))
+    low_sources = sum(1 for s in sources if s.get("tier") not in ("high", "medium-high"))
+
+    # Phase 4.1 — Count independent source TYPES (not just total count)
+    source_types: set = set()
+    for s in sources:
+        label = str(s.get("label", "")).lower()
+        if "official" in label or "website" in label:
+            source_types.add("official")
+        elif "indiamart" in label or "tradeindia" in label or "alibaba" in label:
+            source_types.add("marketplace")
+        elif "government" in label or "registry" in label:
+            source_types.add("government")
+        elif "trustpilot" in label or "review" in label or "justdial" in label:
+            source_types.add("review")
+        elif "thomasnet" in label or "kompass" in label or "europages" in label:
+            source_types.add("directory")
+        elif "linkedin" in label:
+            source_types.add("professional")
+        elif "d&b" in label or "dnb" in label:
+            source_types.add("firmographic")
+
+    # Cross-source agreement bonus: more independent types = more reliable
+    cross_source_bonus = min(40, len(source_types) * 10)
+
+    # Weight-based source score with cross-source bonus
+    source_score = min(100, high_sources * 18 + med_sources * 9 + low_sources * 2 + cross_source_bonus)
+
+    # Claims: verified claims (corroborated by 3+ sources) are most valuable
+    cross_verified = sum(1 for c in claims if c.get("agreementCount", 1) >= 3)
+    claim_score = min(100, cross_verified * 20 + verified * 12 + likely * 5 + len(claims))
+
     cert_score = min(100, len(certs) * 20)
     scrape_score = min(100, len(pages) * 8)
+
+    # Weight distribution: source quality/diversity (35%) + claim evidence (35%)
+    # + certifications (15%) + scrape depth (15%)
     overall = round(source_score * 0.35 + claim_score * 0.35 + cert_score * 0.15 + scrape_score * 0.15)
-    return {"verifiedClaims": min(100, verified * 20), "sourceCount": source_score, "reviewScore": 50, "certificationScore": cert_score, "overallReliability": overall}
+
+    return {
+        "verifiedClaims": min(100, cross_verified * 20 + verified * 10),
+        "sourceCount": source_score,
+        "reviewScore": min(100, 50 + len([s for s in sources if "review" in str(s.get("label", "")).lower()]) * 15),
+        "certificationScore": cert_score,
+        "crossSourceAgreement": cross_source_bonus,
+        "independentSourceTypes": len(source_types),
+        "overallReliability": overall,
+    }
 
 
 def dedupe_sources(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
