@@ -1,0 +1,1 @@
+"""VendorHub FastAPI backend."""

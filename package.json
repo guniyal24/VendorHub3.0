@@ -1,0 +1,19 @@
+{
+  "name": "vendorhub",
+  "version": "4.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/run-api.mjs",
+    "api": "node scripts/run-api.mjs",
+    "frontend:dev": "vite --host 0.0.0.0",
+    "build": "rm -rf dist && mkdir -p dist && cp -R public/. dist/",
+    "preview": "vite preview --host 0.0.0.0",
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^6.3.5"
+  }
+}

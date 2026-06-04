@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VendorHub — AI-Powered B2B Vendor Discovery</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="bg-gray-950 min-h-screen text-white">
+
+<!-- ═══ NAVBAR ═══════════════════════════════════════════════════════════════ -->
+<nav class="border-b border-gray-800 bg-gray-900/90 backdrop-blur-md sticky top-0 z-50">
+  <div class="max-w-7xl mx-auto px-4 flex items-center justify-between h-14">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center">
+        <i class="fas fa-network-wired text-white text-sm"></i>
+      </div>
+      <span class="text-lg font-bold">Vendor<span class="text-blue-400">Hub</span></span>
+      <span class="bg-blue-900/50 text-blue-300 text-xs px-2 py-0.5 rounded-full border border-blue-700/50">v4.0</span>
+    </div>
+    <div class="flex items-center gap-4 text-sm text-gray-400">
+      <span id="nav-status" class="hidden"></span>
+      <button onclick="showSettings()" class="hover:text-white transition-colors">
+        <i class="fas fa-cog mr-1"></i>Settings
+      </button>
+    </div>
+  </div>
+</nav>
+
+<!-- ═══ MAIN CONTAINER ═══════════════════════════════════════════════════════ -->
+<main class="max-w-7xl mx-auto px-4 py-8">
+
+  <!-- ── Phase 1: Search ───────────────────────────────────────────────────── -->
+  <section id="phase-search" class="phase active">
+
+    <!-- Hero -->
+    <div class="text-center mb-10">
+      <h1 class="text-4xl font-bold mb-3">
+        <span class="gradient-text">AI-Powered Vendor Discovery</span>
+      </h1>
+      <p class="text-gray-400 text-lg max-w-2xl mx-auto">
+        Find all suppliers & vendors worldwide. AI refines your query, discovers every name, then deep-researches each one on demand.
+      </p>
+    </div>
+
+    <!-- Search form -->
+    <div class="max-w-3xl mx-auto">
+      <div class="bg-gray-900 border border-gray-700 rounded-2xl p-6 shadow-xl">
+
+        <!-- API Keys notice -->
+        <div id="api-key-notice" class="mb-4 p-3 bg-yellow-900/30 border border-yellow-700/50 rounded-lg text-sm text-yellow-300 hidden">
+          <i class="fas fa-server mr-2"></i>
+          <span class="notice-text">Backend environment is not fully configured.</span>
+          <button onclick="showSettings()" class="underline hover:no-underline ml-1">View status</button>
+        </div>
+
+        <!-- Query input -->
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-300 mb-2">
+            <i class="fas fa-search mr-2 text-blue-400"></i>What are you looking for?
+          </label>
+          <textarea
+            id="search-query"
+            rows="2"
+            class="w-full bg-gray-800 border border-gray-600 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 resize-none text-base"
+            placeholder="e.g. inclined bucket elevator suppliers in India, hydraulic press manufacturers, LED driver IC suppliers..."
+          ></textarea>
+        </div>
+
+        <!-- Filters row -->
+        <div class="grid grid-cols-2 gap-3 mb-5">
+          <div>
+            <label class="block text-xs font-medium text-gray-400 mb-1">Country / Region (optional)</label>
+            <input
+              id="search-country"
+              type="text"
+              class="w-full bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
+              placeholder="e.g. India, Germany, Global"
+            >
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-gray-400 mb-1">Industry (optional)</label>
+            <input
+              id="search-industry"
+              type="text"
+              class="w-full bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
+              placeholder="e.g. Manufacturing, Pharma, FMCG"
+            >
+          </div>
+        </div>
+
+        <!-- Search button -->
+        <button
+          onclick="startDiscovery()"
+          id="btn-search"
+          class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-xl transition-all flex items-center justify-center gap-2 text-base"
+        >
+          <i class="fas fa-rocket"></i>
+          Discover All Vendors
+        </button>
+
+        <!-- Feature highlights -->
+        <div class="mt-4 grid grid-cols-3 gap-3 text-center text-xs text-gray-500">
+          <div><i class="fas fa-brain text-blue-400 mb-1 block"></i>AI Query Refinement</div>
+          <div><i class="fas fa-globe text-green-400 mb-1 block"></i>All Suppliers Found</div>
+          <div><i class="fas fa-database text-purple-400 mb-1 block"></i>Smart DB Caching</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Phase 2: Discovery Progress ────────────────────────────────────────── -->
+  <section id="phase-discovery" class="phase hidden">
+    <div class="max-w-3xl mx-auto">
+
+      <!-- Query plan card -->
+      <div id="query-plan-card" class="bg-gray-900 border border-blue-900/50 rounded-2xl p-5 mb-5 hidden">
+        <div class="flex items-start gap-3">
+          <div class="w-8 h-8 bg-blue-600/20 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5">
+            <i class="fas fa-brain text-blue-400 text-sm"></i>
+          </div>
+          <div>
+            <p class="text-xs text-blue-400 font-medium mb-1">AI REFINED QUERY</p>
+            <p id="refined-query-text" class="text-white text-sm font-medium"></p>
+            <div id="product-terms" class="flex flex-wrap gap-1 mt-2"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Progress card -->
+      <div class="bg-gray-900 border border-gray-700 rounded-2xl p-6 mb-5">
+        <div class="flex items-center gap-3 mb-4">
+          <div class="w-8 h-8 bg-blue-600/20 rounded-lg flex items-center justify-center animate-pulse">
+            <i class="fas fa-satellite-dish text-blue-400 text-sm"></i>
+          </div>
+          <div class="flex-1">
+            <p id="discovery-stage" class="text-white text-sm font-medium">Starting discovery...</p>
+            <p id="discovery-substage" class="text-gray-500 text-xs"></p>
+          </div>
+          <span id="discovery-pct" class="text-blue-400 text-sm font-mono font-bold">0%</span>
+        </div>
+        <div class="h-2 bg-gray-800 rounded-full overflow-hidden">
+          <div id="discovery-bar" class="h-full bg-gradient-to-r from-blue-600 to-blue-400 rounded-full transition-all duration-500" style="width:0%"></div>
+        </div>
+        <p id="discovery-count" class="text-gray-500 text-xs mt-2"></p>
+      </div>
+
+      <button onclick="goToSearch()" class="text-sm text-gray-400 hover:text-white transition-colors">
+        <i class="fas fa-arrow-left mr-1"></i>New Search
+      </button>
+    </div>
+  </section>
+
+  <!-- ── Phase 3: Supplier Names List ───────────────────────────────────────── -->
+  <section id="phase-results" class="phase hidden">
+
+    <!-- Results header -->
+    <div class="flex items-center justify-between mb-5 flex-wrap gap-3">
+      <div>
+        <h2 class="text-xl font-bold text-white">
+          <span id="results-count" class="text-blue-400"></span> Suppliers Found
+        </h2>
+        <p id="results-query" class="text-gray-400 text-sm mt-0.5"></p>
+      </div>
+      <div class="flex items-center gap-3">
+        <!-- Filter/sort -->
+        <select id="sort-suppliers" onchange="renderSupplierList()" class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:border-blue-500">
+          <option value="confidence">Sort: Confidence ↓</option>
+          <option value="name">Sort: Name A-Z</option>
+          <option value="analyzed">Sort: Analyzed First</option>
+        </select>
+        <input
+          id="filter-suppliers"
+          type="text"
+          oninput="renderSupplierList()"
+          placeholder="Filter by name..."
+          class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500"
+        >
+        <button onclick="goToSearch()" class="text-sm text-gray-400 hover:text-white transition-colors px-3 py-1.5 border border-gray-700 rounded-lg">
+          <i class="fas fa-search mr-1"></i>New Search
+        </button>
+      </div>
+    </div>
+
+    <!-- Bulk action bar -->
+    <div id="bulk-bar" class="bg-gray-900 border border-gray-700 rounded-xl p-4 mb-5 flex items-center justify-between flex-wrap gap-3">
+      <div class="flex items-center gap-3">
+        <input type="checkbox" id="select-all-cb" onchange="toggleSelectAll(this.checked)" class="w-4 h-4 accent-blue-500">
+        <label for="select-all-cb" class="text-sm text-gray-300">Select All</label>
+        <span id="selected-count" class="text-xs text-gray-500"></span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          onclick="analyzeSelected()"
+          id="btn-analyze-selected"
+          class="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          <i class="fas fa-microscope"></i>
+          Analyse Selected
+        </button>
+        <button
+          onclick="showRankModal()"
+          id="btn-rank"
+          class="bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-all flex items-center gap-2 hidden"
+        >
+          <i class="fas fa-trophy"></i>
+          Rank &amp; Compare
+        </button>
+      </div>
+    </div>
+
+    <!-- Bulk analysis progress -->
+    <div id="bulk-progress" class="hidden bg-gray-900 border border-gray-700 rounded-xl p-4 mb-5">
+      <div class="flex items-center gap-3 mb-2">
+        <div class="animate-spin w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full"></div>
+        <p id="bulk-stage" class="text-sm text-white"></p>
+        <span id="bulk-pct" class="text-blue-400 text-sm font-mono ml-auto"></span>
+      </div>
+      <div class="h-1.5 bg-gray-800 rounded-full overflow-hidden">
+        <div id="bulk-bar-inner" class="h-full bg-blue-600 rounded-full transition-all duration-300" style="width:0%"></div>
+      </div>
+    </div>
+
+    <!-- Supplier list -->
+    <div id="supplier-list" class="space-y-3"></div>
+
+    <!-- Pagination -->
+    <div id="pagination" class="flex items-center justify-between mt-5 hidden">
+      <button onclick="prevPage()" id="btn-prev" class="px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-sm transition-colors disabled:opacity-40" disabled>
+        <i class="fas fa-chevron-left mr-1"></i>Previous
+      </button>
+      <span id="page-info" class="text-sm text-gray-400"></span>
+      <button onclick="nextPage()" id="btn-next" class="px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-sm transition-colors">
+        Next<i class="fas fa-chevron-right ml-1"></i>
+      </button>
+    </div>
+  </section>
+
+</main>
+
+<!-- ═══ VENDOR DETAIL DRAWER ═══════════════════════════════════════════════ -->
+<div id="detail-drawer" class="fixed inset-0 z-40 hidden">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeDrawer()"></div>
+  <div class="absolute right-0 top-0 bottom-0 w-full max-w-2xl bg-gray-900 shadow-2xl flex flex-col overflow-hidden">
+
+    <!-- Drawer header -->
+    <div class="flex items-center justify-between p-5 border-b border-gray-700">
+      <div>
+        <h3 id="drawer-name" class="text-lg font-bold text-white"></h3>
+        <p id="drawer-domain" class="text-sm text-blue-400"></p>
+      </div>
+      <button onclick="closeDrawer()" class="text-gray-400 hover:text-white transition-colors p-2">
+        <i class="fas fa-times text-xl"></i>
+      </button>
+    </div>
+
+    <!-- Drawer tabs -->
+    <div class="flex border-b border-gray-700">
+      <button onclick="switchTab('details')" id="tab-details" class="drawer-tab active px-5 py-3 text-sm font-medium">
+        <i class="fas fa-info-circle mr-1.5"></i>Details
+      </button>
+      <button onclick="switchTab('ask')" id="tab-ask" class="drawer-tab px-5 py-3 text-sm font-medium">
+        <i class="fas fa-comments mr-1.5"></i>Ask AI
+      </button>
+      <button onclick="switchTab('raw')" id="tab-raw" class="drawer-tab px-5 py-3 text-sm font-medium">
+        <i class="fas fa-code mr-1.5"></i>Raw Data
+      </button>
+    </div>
+
+    <!-- Drawer body -->
+    <div id="drawer-body" class="flex-1 overflow-y-auto p-5">
+
+      <!-- Details tab -->
+      <div id="tab-content-details" class="tab-content">
+        <div id="drawer-analyzing" class="text-center py-12 hidden">
+          <div class="animate-spin w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full mx-auto mb-3"></div>
+          <p class="text-gray-400 text-sm">Deep-researching this vendor...</p>
+          <p id="drawer-analyzing-stage" class="text-gray-600 text-xs mt-1"></p>
+        </div>
+        <div id="drawer-summary" class="prose-dark"></div>
+        <div id="drawer-claims" class="mt-5"></div>
+        <div id="drawer-contact" class="mt-5"></div>
+        <div id="drawer-sources" class="mt-5"></div>
+      </div>
+
+      <!-- Ask AI tab -->
+      <div id="tab-content-ask" class="tab-content hidden">
+        <div id="ask-history" class="space-y-4 mb-4 min-h-24"></div>
+        <div class="flex gap-2">
+          <input
+            id="ask-input"
+            type="text"
+            class="flex-1 bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-white text-sm placeholder-gray-500 focus:outline-none focus:border-blue-500"
+            placeholder="Ask anything about this vendor..."
+            onkeydown="if(event.key==='Enter') sendQuestion()"
+          >
+          <button onclick="sendQuestion()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-sm transition-colors">
+            <i class="fas fa-paper-plane"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Raw data tab -->
+      <div id="tab-content-raw" class="tab-content hidden">
+        <pre id="raw-data" class="text-xs text-gray-300 bg-gray-950 p-4 rounded-lg overflow-auto max-h-screen font-mono"></pre>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- ═══ RANK MODAL ══════════════════════════════════════════════════════════ -->
+<div id="rank-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" onclick="closeRankModal()"></div>
+  <div class="relative bg-gray-900 border border-gray-700 rounded-2xl w-full max-w-lg shadow-2xl">
+    <div class="p-6">
+      <h3 class="text-lg font-bold text-white mb-4">
+        <i class="fas fa-trophy text-yellow-400 mr-2"></i>Rank & Compare Vendors
+      </h3>
+
+      <div class="mb-4">
+        <label class="block text-sm text-gray-300 mb-2">Ranking Objective</label>
+        <select id="rank-objective" class="w-full bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500">
+          <option value="overall best fit for the sourcing query">Overall Best Fit</option>
+          <option value="company reputation and trust signals">Company Reputation</option>
+          <option value="price competitiveness and minimum order flexibility">Price & MOQ</option>
+          <option value="certifications and quality compliance">Quality & Certifications</option>
+          <option value="delivery speed and lead time">Delivery Speed</option>
+          <option value="customer support and communication responsiveness">Customer Support</option>
+          <option value="export capability and international experience">Export Capability</option>
+          <option value="manufacturing capacity and scalability">Production Capacity</option>
+          <option value="innovation and product range breadth">Innovation & Range</option>
+        </select>
+      </div>
+
+      <div class="mb-5">
+        <label class="block text-sm text-gray-300 mb-2">Top N vendors to show</label>
+        <input
+          id="rank-topn"
+          type="number"
+          min="1"
+          max="20"
+          value="5"
+          class="w-full bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
+        >
+      </div>
+
+      <div id="rank-vendor-list" class="mb-5 max-h-40 overflow-y-auto text-sm text-gray-400">
+        <p class="text-gray-500 text-xs mb-2">Vendors to rank (analyzed only):</p>
+        <div id="rank-vendor-names"></div>
+      </div>
+
+      <div class="flex gap-3">
+        <button onclick="closeRankModal()" class="flex-1 bg-gray-800 hover:bg-gray-700 text-white py-2 rounded-lg text-sm transition-colors">
+          Cancel
+        </button>
+        <button onclick="runRanking()" id="btn-run-rank" class="flex-1 bg-purple-600 hover:bg-purple-500 text-white py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2">
+          <i class="fas fa-play"></i>Run Ranking
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ RANK RESULTS ════════════════════════════════════════════════════════ -->
+<div id="rank-results-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" onclick="closeRankResults()"></div>
+  <div class="relative bg-gray-900 border border-gray-700 rounded-2xl w-full max-w-2xl shadow-2xl max-h-screen overflow-y-auto">
+    <div class="p-6">
+      <div class="flex items-center justify-between mb-5">
+        <h3 class="text-lg font-bold text-white">
+          <i class="fas fa-medal text-yellow-400 mr-2"></i>Ranking Results
+        </h3>
+        <button onclick="closeRankResults()" class="text-gray-400 hover:text-white">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+      <div id="rank-results-content"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ SETTINGS MODAL ══════════════════════════════════════════════════════ -->
+<div id="settings-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" onclick="closeSettings()"></div>
+  <div class="relative bg-gray-900 border border-gray-700 rounded-2xl w-full max-w-md shadow-2xl">
+    <div class="p-6">
+      <h3 class="text-lg font-bold text-white mb-2">
+        <i class="fas fa-cog text-gray-400 mr-2"></i>Backend Settings
+      </h3>
+      <p class="text-gray-400 text-sm mb-5">Production secrets are read only from the FastAPI .env file. Nothing sensitive is stored in the browser.</p>
+
+      <div id="settings-status" class="mb-5"></div>
+
+      <div class="bg-gray-800 border border-gray-700 rounded-xl p-4 text-xs text-gray-300 space-y-1">
+        <p class="text-gray-400 mb-2">Required .env variables</p>
+        <p><code>MONGODB_URI</code></p>
+        <p><code>MONGODB_DB</code></p>
+        <p><code>GEMINI_API_KEY</code></p>
+        <p><code>SERPER_API_KEY</code></p>
+        <p class="pt-2 text-gray-500"><code>JINA_API_KEY</code> is optional but improves scraping reliability.</p>
+      </div>
+
+      <div class="flex gap-3 mt-6">
+        <button onclick="closeSettings()" class="flex-1 bg-gray-800 hover:bg-gray-700 text-white py-2 rounded-lg text-sm transition-colors">Close</button>
+        <button onclick="saveSettings()" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white py-2 rounded-lg text-sm font-medium transition-colors">Refresh Status</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ TOAST NOTIFICATION ══════════════════════════════════════════════════ -->
+<div id="toast" class="fixed bottom-5 right-5 z-50 hidden">
+  <div id="toast-inner" class="flex items-center gap-3 px-4 py-3 rounded-xl shadow-xl text-sm font-medium">
+    <i id="toast-icon" class="text-base"></i>
+    <span id="toast-msg"></span>
+  </div>
+</div>
+
+<script>window.VENDORHUB_API_BASE_URL = window.VENDORHUB_API_BASE_URL || "";</script>
+<script src="/static/app.js"></script>
+</body>
+</html>

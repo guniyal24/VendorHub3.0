@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.git
+.venv
+__pycache__
+*.pyc
+node_modules
+dist
+.wrangler
+.DS_Store
+*.log
