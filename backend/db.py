@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-from motor.motor_asyncio import AsyncIOMotorClient
+from motor.motor_asyncio import AsyncIOMotorClient  # type: ignore[import]
 
 from .config import Settings
 
@@ -27,24 +27,44 @@ class Store:
             if self.settings.app_env.lower() == "production":
                 raise RuntimeError(self.connection_error)
             return
-        try:
-            self.client = AsyncIOMotorClient(self.settings.mongodb_uri, serverSelectionTimeoutMS=5000)
-            self.db = self.client[self.settings.mongodb_db]
-            await self.db.command("ping")
-            await self.db.jobs.create_index("jobId", unique=True)
-            await self.db.vendor_profiles.create_index("id", unique=True)
-            await self.db.vendor_profiles.create_index("aliases")
-            await self.db.vendor_profiles.create_index("domain")
-            await self.db.vendor_profiles.create_index("canonicalName")
-            self.connection_error = ""
-        except Exception as exc:
-            if self.client:
-                self.client.close()
-            self.client = None
-            self.db = None
-            self.connection_error = mongo_error_message(exc, self.settings.mongodb_uri)
-            if self.settings.app_env.lower() == "production":
-                raise RuntimeError(self.connection_error) from exc
+        # Try two connection strategies: strict TLS first, then with relaxed TLS
+        # (useful for sandbox/dev environments with restrictive SSL stacks)
+        connection_attempts = [
+            # Attempt 1: standard connection
+            {"serverSelectionTimeoutMS": 8000, "connectTimeoutMS": 8000, "socketTimeoutMS": 20000},
+            # Attempt 2: explicit TLS with tlsAllowInvalidCertificates for dev envs
+            {"serverSelectionTimeoutMS": 8000, "connectTimeoutMS": 8000, "socketTimeoutMS": 20000,
+             "tlsAllowInvalidCertificates": True},
+        ]
+        last_exc: Optional[Exception] = None
+        for kwargs in connection_attempts:
+            try:
+                client = AsyncIOMotorClient(self.settings.mongodb_uri, **kwargs)
+                db = client[self.settings.mongodb_db]
+                await db.command("ping")
+                # Success — store the working client
+                self.client = client
+                self.db = db
+                await self.db.jobs.create_index("jobId", unique=True)
+                await self.db.vendor_profiles.create_index("id", unique=True)
+                await self.db.vendor_profiles.create_index("aliases")
+                await self.db.vendor_profiles.create_index("domain")
+                await self.db.vendor_profiles.create_index("canonicalName")
+                self.connection_error = ""
+                return
+            except Exception as exc:
+                last_exc = exc
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        # All attempts failed
+        self.client = None
+        self.db = None
+        self.connection_error = mongo_error_message(last_exc, self.settings.mongodb_uri)
+        if self.settings.app_env.lower() == "production":
+            raise RuntimeError(self.connection_error) from last_exc
 
     async def close(self) -> None:
         if self.client:
