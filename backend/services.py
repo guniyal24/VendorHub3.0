@@ -907,10 +907,14 @@ def is_probable_supplier_name(
     domain: Optional[str] = None,
     product_terms: Optional[set] = None,
 ) -> bool:
-    """Return True if *name* looks like a real company name.
+    """Return True if *name* looks like a real company name (ORG entity).
 
-    Fix 2.3 — The bad-start reject list is now driven by the caller-supplied
-    ``product_terms`` (from the query-plan intent) instead of hard-coded
+    Issue 2 Fix - Strictly distinguishes ORG (company) entities from PRODUCT entities.
+    Rejects pure product names like "Chain Bucket Conveyor", "[PDF] Bucket Elevators",
+    "China inclined bucket elevator conveyor factory", "Meter Capacity50-100 tph" etc.
+
+    Fix 2.3 - The bad-start reject list is now driven by the caller-supplied
+    product_terms (from the query-plan intent) instead of hard-coded
     bucket-elevator / conveyor words.  A static fallback set is kept so the
     function remains safe when called without context.
     """
@@ -920,11 +924,36 @@ def is_probable_supplier_name(
     if re.fullmatch(r"(?:19|20)\d{2}.*", clean):
         return False
 
-    # Dynamic bad-start terms from the current query’s product vocabulary
+    # Issue 2 Fix: Reject names starting with "[PDF]" - these are document titles, not companies
+    if re.match(r"^\[PDF\]", clean, re.I):
+        return False
+
+    # Issue 2 Fix: Reject pure capacity/spec strings like "Meter Capacity50-100 tph"
+    if re.search(r"\b\d+[-]\d+\s*(?:tph|t/h|ton|tons|kg|mt|m3)\b", clean, re.I) and len(clean.split()) < 5:
+        return False
+
+    # Issue 2 Fix: Reject names starting with geo/descriptor + product (no company suffix token)
+    geo_product_start = re.compile(
+        r"^(?:china|india|indian|chinese|german|american|global|international|local|"
+        r"industrial|automatic|automated|inclined|vertical|horizontal|z-type|heavy|light|"
+        r"mini|small|large|high.capacity|low.cost|portable|mobile|electric|hydraulic)\s+",
+        re.I
+    )
+    if geo_product_start.match(clean):
+        has_company_token = bool(re.search(
+            r"\b(?:engineering|industries|pvt|ltd|limited|inc|llc|corp|corporation|group|"
+            r"systems|technologies|equipments?|machinery|solutions|enterprises?|traders?|"
+            r"co\b|gmbh|s\.a\.|plc|fabricators?)\b",
+            clean, re.I
+        ))
+        if not has_company_token:
+            return False
+
+    # Dynamic bad-start terms from the current query product vocabulary
     dynamic_terms: set = set()
     if product_terms:
         for term in product_terms:
-            # Only use short, specific terms (1–3 words) to avoid over-rejection
+            # Only use short, specific terms (1-3 words) to avoid over-rejection
             words = term.lower().split()
             if len(words) <= 3:
                 dynamic_terms.add(re.escape(term.lower()))
@@ -933,6 +962,7 @@ def is_probable_supplier_name(
     always_bad = (
         r"top|best|list|guide|comparison|pdf|is \d|when|what|why|how"
         r"|we are|with |unit\b|ton\b|type\b|tender\b"
+        r"|capacity|conveyor type|belt type|chain type"
     )
     dynamic_part = "|".join(sorted(dynamic_terms)) if dynamic_terms else ""
     pattern_parts = always_bad + ("|" + dynamic_part if dynamic_part else "")
@@ -953,6 +983,15 @@ def is_probable_supplier_name(
         generic_product_words = {"bucket", "elevator", "conveyor", "screen", "crusher",
                                   "feeder", "mill", "dryer", "kiln", "pump", "valve"}
 
+    # Extend with structural/product adjective words that never appear alone in company names
+    always_generic = {"inclined", "vertical", "horizontal", "automatic", "automated", "z-type",
+                      "heavy", "light", "mini", "small", "large", "high", "capacity", "speed",
+                      "chain", "belt", "bucket", "elevator", "conveyor", "type", "model",
+                      "portable", "mobile", "electric", "hydraulic", "industrial", "commercial",
+                      "pusher", "bag", "automated", "Z-type", "Z", "screw", "drag", "flight",
+                      "pan", "plate", "apron", "roller", "gravity"}
+    generic_product_words = generic_product_words | {g.lower() for g in always_generic}
+
     words = clean.split()
     if len(words) > 12 and not domain:
         return False
@@ -960,6 +999,11 @@ def is_probable_supplier_name(
     lower_words = [w.lower().rstrip(".,") for w in words]
     if all(w in generic_product_words or len(w) <= 2 for w in lower_words) and len(words) > 1:
         return False
+
+    # Reject "Meter Capacity..." style strings: starts with dimension/capacity units
+    if re.match(r"^(?:meter|metre|kg|tph|capacity|speed|power|voltage|rpm)", clean, re.I):
+        return False
+
     return True
 
 

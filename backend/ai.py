@@ -224,7 +224,16 @@ Target market: "{plan.targetMarket or 'global'}"
 
 IMPORTANT CONTEXT: These search results have already been pre-filtered and ranked by a relevance algorithm.
 The results are ordered by relevance score (most relevant first).
-Your job is to extract COMPANY NAMES that are ACTUAL manufacturers/suppliers of the requested product.
+Your job is to extract COMPANY NAMES (ORG entities) that are ACTUAL manufacturers/suppliers of the requested product.
+
+COMPANY NAME EXTRACTION RULES (Issue 2 Fix):
+- CRITICAL: Extract the ORGANIZATION NAME (company/manufacturer), NOT the product name.
+- A company name typically contains: "Engineering", "Industries", "Ltd", "Pvt Ltd", "Inc", "Corp", "Group", "Systems", "Technologies", "GmbH", "Co.", or a proper noun.
+- REJECT names that are purely product descriptions: e.g. "Chain Bucket Conveyor", "Automated Conveyor", "Bag Pusher Belt Conveyor", "[PDF] Bucket Elevators", "China inclined bucket elevator conveyor factory".
+- If the page title is a product name, look INSIDE the snippet for the actual company: "Brand: X", "by X Engineering", "X is one of the leading", "Manufacturer: X", "Supplied by X".
+- If you can only find a product name but not a company name, extract the domain root as the company name (e.g. toupack.com → "Toupack") — but mark confidence as 40.
+- If NO company name can be resolved at all (pure product page with no company info), SKIP that result entirely.
+- For marketplace listings (IndiaMart, TradeIndia, Alibaba): the SELLER name inside the listing is the company — not the platform name, not the product name.
 
 STRICT FILTERING RULES:
 {capacity_rule}
@@ -244,7 +253,8 @@ Evidence:
 Return only JSON array:
 [
   {{
-    "canonicalName": "Company name",
+    "canonicalName": "COMPANY name (ORG entity, NOT product name)",
+    "productName": "product name extracted from title if different from company name",
     "domain": "official-domain.com if visible, else empty string",
     "marketplaceUrl": "full URL of the marketplace page (indiamart/tradeindia) if that is where we found them",
     "country": "country if evident",
@@ -482,43 +492,101 @@ Return JSON array:
             return suppliers
 
     async def summarize_vendor(self, profile: Dict[str, Any], query: str) -> str:
-        prompt = f"""Create a detailed procurement brief for this vendor, organized for easy decision-making.
+        """
+        Issue 3 Fix: Two-step structured extraction.
+        Step 1: Free-form reading of all scraped pages.
+        Step 2: Schema-constrained population of VendorSpec fields.
+        Returns JSON string that frontend renders as structured spec card.
+        """
+        compact = compact_profile(profile)
 
-Query: "{query}"
-Vendor profile:
-{json.dumps(compact_profile(profile), ensure_ascii=False)}
+        # Step 1: Free-form evidence digest
+        evidence_text = "\n\n".join([
+            f"[{p.get('pageType', 'page').upper()}] {p.get('url', '')}\n{str(p.get('content', ''))[:2000]}"
+            for p in (profile.get("scrapedPages") or [])[:6]
+        ])
 
-Write a comprehensive markdown brief covering:
-## Company Overview
-- Name, location, years in business, company size
+        prompt = f"""You are a procurement research analyst. A buyer is sourcing: "{query}"
 
-## Product Match
-- Does their product specification match the query (especially capacity/size)?
-- Specific models or variants relevant to the query
+Vendor name: {profile.get('canonicalName', 'Unknown')}
+Domain: {profile.get('domain', '')}
 
-## Manufacturing Capabilities
-- Capacity, production volume, machinery
+=== SCRAPED EVIDENCE ===
+{evidence_text[:12000] if evidence_text else 'No scraped pages available.'}
 
-## Quality & Certifications
-- All certifications (ISO, CE, BIS, etc.)
-- Quality standards
+=== EXTRACTED CLAIMS ===
+{json.dumps(compact.get('claims', [])[:40], ensure_ascii=False)}
 
-## Past Clients & Track Record
-- Notable clients, industries served, past projects
+=== CERTIFICATIONS ===
+{json.dumps(compact.get('certifications', []), ensure_ascii=False)}
 
-## Contact & Business Info
-- Contact details, minimum order, lead time
+=== CONTACT INFO ===
+{json.dumps(compact.get('contactInfo', {}), ensure_ascii=False)}
 
-## Evidence Quality
-- How many sources scraped, data confidence
+TASK: Extract a complete structured vendor specification profile. Be precise and evidence-based.
+For each field:
+- Fill it ONLY if you found clear evidence in the scraped pages or claims
+- Use "Not found" for fields with no evidence (do NOT fabricate)
+- Quote capacity ranges EXACTLY as stated in the evidence
 
-## Risks & Missing Info
-- What data is missing, what needs verification
+Return ONLY a JSON object matching this schema exactly:
+{{
+  "spec": {{
+    "companyName": "exact company name",
+    "companyType": "Public Ltd | Private Ltd | Partnership | MNC | etc",
+    "foundedYear": "year or null",
+    "yearsInBusiness": "N years or null",
+    "headOffice": "city, country or null",
+    "manufacturingLocations": ["location1", "location2"],
+    "employeeCount": "range or number or null",
+    "annualRevenue": "value or null",
+    "marketFocus": ["industry1", "industry2"],
 
-Return only JSON:
-{{"summary":"full markdown content"}}"""
-        data = await self.call_json(prompt, self.settings.gemini_model_reasoning, max_tokens=8192)
-        return str(data.get("summary") or "")
+    "productName": "exact product type they manufacture",
+    "productModels": ["model1", "model2"],
+    "productDescription": "2-3 sentence description",
+    "capacityRange": "e.g. 10 TPH to 500 TPH or null",
+    "maxLiftHeight": "e.g. up to 60m or null",
+    "maxConveyingLength": "e.g. up to 200m or null",
+
+    "driveType": "e.g. Electric Motor with Gearbox or null",
+    "powerRange": "e.g. 7.5 kW to 75 kW or null",
+    "beltChainSpeed": "e.g. 0.5 to 2.5 m/s or null",
+    "bucketSize": "e.g. 200mm x 150mm or null",
+    "bucketMaterial": "e.g. HDPE / MS / SS or null",
+    "casing": "e.g. MS / SS or null",
+    "inclination": "e.g. 60-90 degrees or null",
+    "temperatureRange": "e.g. -20°C to 250°C or null",
+    "customizable": "Yes / No / On request or null",
+
+    "certifications": ["cert1", "cert2"],
+    "qualityStandards": ["std1", "std2"],
+    "safetyFeatures": ["feature1", "feature2"],
+
+    "clientsServed": ["client1", "client2"],
+    "exportCountries": ["country1", "country2"],
+    "minOrderQty": "e.g. 1 unit or null",
+    "leadTime": "e.g. 4-6 weeks or null",
+    "warrantyPeriod": "e.g. 12 months or null",
+
+    "contactEmail": "email or null",
+    "contactPhone": "phone or null",
+    "website": "url or null",
+
+    "dataQuality": "High | Medium | Low - brief reason",
+    "missingFields": ["field1 not found", "field2 not found"],
+    "sourcesUsed": ["url1", "url2"]
+  }},
+  "summary": "3-4 sentence executive summary for a procurement manager: what this vendor does, why they are or aren't a good fit for the query, their key strengths, and any risks or data gaps."
+}}"""
+        try:
+            data = await self.call_json(prompt, self.settings.gemini_model_reasoning, max_tokens=8192)
+            if isinstance(data, dict):
+                return json.dumps(data)
+            return json.dumps({"spec": {}, "summary": str(data) if data else ""})
+        except Exception as e:
+            # Fallback to plain text summary
+            return json.dumps({"spec": {}, "summary": fallback_text_summary(profile, query)})
 
     async def answer_question(self, profile: Dict[str, Any], query: str, question: str) -> str:
         prompt = f"""Answer using only this cached vendor profile. If the data is missing, say what is missing.
@@ -607,6 +675,19 @@ def compact_profile(profile: Dict[str, Any]) -> Dict[str, Any]:
             for page in scraped_pages[:8]
         ],
     }
+
+
+def fallback_text_summary(profile: Dict[str, Any], query: str) -> str:
+    """Generate a plain-text fallback summary when AI call fails."""
+    lines = [
+        f"{profile.get('canonicalName', 'Unknown vendor')} ({profile.get('domain', 'domain unknown')})",
+        profile.get("description") or "",
+        f"Product fit: {profile.get('productFit')}" if profile.get("productFit") else "",
+        f"Location: {profile.get('location') or profile.get('country')}" if profile.get("location") or profile.get("country") else "",
+        f"Certifications: {', '.join(profile.get('certifications', []))}" if profile.get("certifications") else "",
+        f"Research: {len(profile.get('scrapedPages', []))} pages scraped, {len(profile.get('sources', []))} sources, {len(profile.get('claims', []))} extracted facts.",
+    ]
+    return " | ".join(line for line in lines if line)
 
 
 def clean_candidate(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:

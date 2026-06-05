@@ -788,16 +788,18 @@ def score_candidate_relevance(
         # If no capacity mentioned in description, that's neutral (manufacturer may still be valid)
 
     # --- Industry check ---
+    # Issue 1 Fix: Use a more precise classifier with explicit exclusion rules
+    # Check ALL text including source queries for better classification
     if intent.exclude_industries:
-        excl_hits = sum(1 for kw in intent.exclude_industries if kw.lower() in text)
-        ind_hits = sum(1 for kw in intent.industry_family if kw.lower() in text)
+        excl_hits = sum(1 for kw in intent.exclude_industries if kw.lower() in extended_text)
+        ind_hits = sum(1 for kw in intent.industry_family if kw.lower() in extended_text)
         if excl_hits > 0 and ind_hits == 0:
-            # Strong signal of wrong industry — heavier penalty
-            score -= 25 - min(5, excl_hits * 5)  # More excluded keywords = more penalty
+            # Strong signal of wrong industry — heavier penalty (makes wrong_industry + score < 30 = hard drop)
+            score -= 35  # Increased from 25 to ensure hard drop in gate_candidates
             flags.append("wrong_industry")
         elif excl_hits > 0 and ind_hits > 0:
-            # Mixed signals — mild penalty
-            score -= 5
+            # Mixed signals — mild penalty; candidate goes to Borderline bucket
+            score -= 10
             flags.append("mixed_industry")
 
     if intent.industry_family:
@@ -841,6 +843,10 @@ def gate_candidates(
     Candidates below min_score are removed entirely.
     Remaining are sorted by smart_score descending.
 
+    Issue 1 Fix: Candidates flagged as 'wrong_industry' with no industry_family hits
+    are hard-filtered OUT (never shown/analysed). 'Borderline' cases (mixed_industry)
+    go into a lower-confidence bucket and are excluded from 'Analyse All' by default.
+
     Note: Candidates with a real (non-directory) domain get a lower effective
     threshold (min_score - 10) because a real official website is a strong
     signal of legitimacy even when the short description lacks keywords.
@@ -848,11 +854,19 @@ def gate_candidates(
     scored = [score_candidate_relevance(c, intent) for c in candidates]
 
     # Remove clearly irrelevant — lower threshold for candidates with real domains
+    # Issue 1 Fix: Hard-drop 'wrong_industry' candidates entirely
     kept = []
     for c in scored:
         smart_score = c.get("_smart_score", 0)
+        smart_flags = c.get("_smart_flags", [])
         has_real_domain = bool(str(c.get("domain") or "").strip())
         effective_min = max(10, min_score - 10) if has_real_domain else min_score
+
+        # HARD GATE: If the only industry signal is a wrong-industry flag
+        # and there are no matching industry hits, drop entirely
+        if "wrong_industry" in smart_flags and smart_score < 30:
+            continue  # Hard drop - saves tokens and time on Analyse All
+
         if smart_score >= effective_min:
             kept.append(c)
 
@@ -866,6 +880,19 @@ def gate_candidates(
         # Blend smart_score with LLM confidence (smart_score gets 60% weight)
         old_conf = c.get("confidence", 50)
         c["confidence"] = max(10, min(100, int(smart * 0.6 + old_conf * 0.4)))
+
+        # Mark borderline (mixed_industry) candidates so the UI can collapse them
+        # and Analyse All can skip them by default
+        if "mixed_industry" in smart_flags:
+            c["industryFitLabel"] = "Borderline"
+            c["skipBulkAnalyse"] = True
+        elif "wrong_industry" in smart_flags:
+            c["industryFitLabel"] = "Wrong"
+            c["skipBulkAnalyse"] = True
+        else:
+            c["industryFitLabel"] = "Relevant"
+            c["skipBulkAnalyse"] = False
+
         # Add relevance issue if flagged
         if smart_flags:
             existing_issue = c.get("relevanceIssue", "") or ""

@@ -209,8 +209,12 @@ async def run_bulk_job(job_id: str, suppliers: List[Dict[str, Any]], query: str,
     completed: List[str] = []
     completed_profiles: List[str] = []
     failed: List[str] = []
-    total = len(suppliers)
-    for i, supplier in enumerate(suppliers):
+    # Issue 1 Fix: Skip vendors marked as borderline/wrong-industry in bulk analysis
+    # This prevents wasting tokens on irrelevant vendors when user hits "Analyse All"
+    suppliers_to_analyse = [s for s in suppliers if not s.get("skipBulkAnalyse", False)]
+    skipped_count = len(suppliers) - len(suppliers_to_analyse)
+    total = len(suppliers_to_analyse)
+    for i, supplier in enumerate(suppliers_to_analyse):
         await ctx["store"].update_job(job_id, {
             "status": "scraping",
             "stage": f"Analyzing {i + 1}/{total}: {supplier.get('canonicalName')}",
@@ -227,12 +231,14 @@ async def run_bulk_job(job_id: str, suppliers: List[Dict[str, Any]], query: str,
             completed.extend(result["profile"].get("aliases", []))
         except Exception:
             failed.append(supplier.get("id") or supplier.get("canonicalName", "unknown"))
+    skip_msg = f" ({skipped_count} borderline/wrong-industry vendors skipped to save tokens)" if skipped_count > 0 else ""
     await ctx["store"].update_job(job_id, {
         "status": "completed",
-        "stage": f"Analysis complete - {len(set(completed_profiles))}/{total} vendors analyzed",
+        "stage": f"Analysis complete - {len(set(completed_profiles))}/{total} vendors analyzed{skip_msg}",
         "progress": 100,
         "completed": sorted(set(completed)),
         "failed": failed,
+        "skipped": skipped_count,
         "updatedAt": now_ms(),
     })
 
@@ -251,10 +257,18 @@ async def details(vendor_id: str, body: DetailsRequest, ctx: Dict[str, Any] = De
     if not profile:
         raise HTTPException(status_code=404, detail="Vendor profile not found. Analyze this supplier first.")
     try:
-        summary = await ctx["ai"].summarize_vendor(profile, body.query)
+        summary_json = await ctx["ai"].summarize_vendor(profile, body.query)
+        # Try to parse as structured JSON (Issue 3 fix)
+        import json as _json
+        try:
+            parsed = _json.loads(summary_json)
+            spec = parsed.get("spec", {})
+            summary_text = parsed.get("summary", "")
+            return {"vendorId": profile["id"], "summary": summary_text, "spec": spec, "profile": profile}
+        except Exception:
+            return {"vendorId": profile["id"], "summary": summary_json, "spec": {}, "profile": profile}
     except Exception:
-        summary = fallback_summary(profile)
-    return {"vendorId": profile["id"], "summary": summary, "profile": profile}
+        return {"vendorId": profile["id"], "summary": fallback_summary(profile), "spec": {}, "profile": profile}
 
 
 @app.post("/api/vendors/{vendor_id}/ask")
