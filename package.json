@@ -1,19 +1,18 @@
-{
-  "name": "vendorhub",
-  "version": "4.0.0",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "dev": "node scripts/run-api.mjs",
-    "api": "node scripts/run-api.mjs",
-    "frontend:dev": "vite --host 0.0.0.0",
-    "build": "rm -rf dist && mkdir -p dist && cp -R public/. dist/",
-    "preview": "vite preview --host 0.0.0.0",
-    "type-check": "tsc --noEmit"
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [],   
+
+  root: 'public',
+  publicDir: false,
+
+  server: {
+    host: '0.0.0.0',
+    port: 5173,
   },
-  "dependencies": {},
-  "devDependencies": {
-    "typescript": "^5.9.3",
-    "vite": "^6.3.5"
-  }
-}
+
+  build: {
+    outDir: '../dist',
+    emptyOutDir: true,
+  },
+})
