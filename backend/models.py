@@ -140,4 +140,70 @@ class RankRequest(BaseModel):
     topN: int = 5
 
 
+class VendorSpecField(BaseModel):
+    """A single field in the VendorSpec with source provenance and confidence."""
+    value: Optional[str] = None
+    sourceUrl: Optional[str] = None
+    confidence: Literal["verified", "likely", "unverified", "not_found"] = "not_found"
+
+
+class VendorSpec(BaseModel):
+    """
+    Issue 3 Fix - Schema-enforced structured vendor specification.
+    Mirrors the gold-standard examples (McNally Bharat, Synergy Global Engineering).
+    Each field carries value + sourceUrl + confidence for transparent provenance.
+    """
+    # Company Overview
+    companyName: Optional[str] = None
+    companyType: Optional[str] = None          # e.g. "Public Ltd", "Private Ltd", "MNC"
+    foundedYear: Optional[str] = None
+    yearsInBusiness: Optional[str] = None
+    headOffice: Optional[str] = None
+    manufacturingLocations: List[str] = Field(default_factory=list)
+    employeeCount: Optional[str] = None
+    annualRevenue: Optional[str] = None
+    marketFocus: List[str] = Field(default_factory=list)  # e.g. ["Steel", "Cement", "Mining"]
+
+    # Product Match
+    productName: Optional[str] = None          # exact product type they make
+    productModels: List[str] = Field(default_factory=list)
+    productDescription: Optional[str] = None
+    capacityRange: Optional[str] = None        # e.g. "10 TPH to 500 TPH"
+    maxLiftHeight: Optional[str] = None
+    maxConveyingLength: Optional[str] = None
+
+    # Technical Specifications
+    driveType: Optional[str] = None            # e.g. "Electric Motor + Gearbox"
+    powerRange: Optional[str] = None           # e.g. "7.5 kW to 75 kW"
+    beltChainSpeed: Optional[str] = None
+    bucketSize: Optional[str] = None
+    bucketMaterial: Optional[str] = None
+    casing: Optional[str] = None              # e.g. "MS / SS / GI"
+    inclination: Optional[str] = None
+    temperatureRange: Optional[str] = None
+    customizable: Optional[str] = None        # Yes / No / On request
+
+    # Quality & Safety
+    certifications: List[str] = Field(default_factory=list)
+    qualityStandards: List[str] = Field(default_factory=list)
+    safetyFeatures: List[str] = Field(default_factory=list)
+
+    # Business Info
+    clientsServed: List[str] = Field(default_factory=list)
+    exportCountries: List[str] = Field(default_factory=list)
+    minOrderQty: Optional[str] = None
+    leadTime: Optional[str] = None
+    warrantyPeriod: Optional[str] = None
+
+    # Contact
+    contactEmail: Optional[str] = None
+    contactPhone: Optional[str] = None
+    website: Optional[str] = None
+
+    # Metadata
+    dataQuality: Optional[str] = None         # e.g. "High - 3 sources corroborated"
+    missingFields: List[str] = Field(default_factory=list)
+    sourcesUsed: List[str] = Field(default_factory=list)
+
+
 JsonDict = Dict[str, Any]

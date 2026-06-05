@@ -255,6 +255,12 @@ function buildSupplierCard(supplier) {
     ? 'text-green-400' : supplier.confidence >= 60
     ? 'text-blue-400' : 'text-yellow-400';
 
+  // Issue 1 Fix: Detect industry fit labels
+  const industryFit = supplier.industryFitLabel || 'Relevant';
+  const isBorderline = industryFit === 'Borderline';
+  const isWrongIndustry = industryFit === 'Wrong';
+  const skipBulk = supplier.skipBulkAnalyse === true;
+
   // Determine the best "visit" URL:
   // 1. If analyzed and has productPageUrl, use that
   // 2. Else if has marketplaceUrl, use that (direct product page on IndiaMart etc.)
@@ -269,8 +275,27 @@ function buildSupplierCard(supplier) {
   // Show relevance warning if there's a known issue
   const hasRelevanceIssue = supplier.relevanceIssue && supplier.relevanceIssue.length > 3;
 
+  // Industry fit badge
+  const industryBadge = isBorderline
+    ? '<span class="text-xs bg-yellow-900/40 border border-yellow-700/40 text-yellow-300 px-2 py-0.5 rounded-full flex-shrink-0" title="Mixed industry signals — skipped in Analyse All"><i class="fas fa-question-circle mr-1"></i>Borderline</span>'
+    : isWrongIndustry
+    ? '<span class="text-xs bg-red-900/40 border border-red-700/40 text-red-300 px-2 py-0.5 rounded-full flex-shrink-0" title="Wrong industry — excluded from Analyse All"><i class="fas fa-ban mr-1"></i>Verify Industry</span>'
+    : '';
+
+  // Card border and opacity based on industry fit
+  const cardBorder = isAnalyzed ? 'border-green-800/50'
+    : isWrongIndustry ? 'border-red-900/30 opacity-60'
+    : isBorderline ? 'border-yellow-800/30 opacity-80'
+    : hasRelevanceIssue ? 'border-yellow-800/40'
+    : 'border-gray-700';
+
+  // Analyse All skip notice
+  const skipNotice = skipBulk && !isAnalyzed
+    ? `<p class="text-xs text-gray-600 mt-1 italic"><i class="fas fa-info-circle mr-1"></i>Skipped in Analyse All (${industryFit.toLowerCase()} industry fit — saves tokens)</p>`
+    : '';
+
   return `
-<div class="supplier-card bg-gray-900 border ${isAnalyzed ? 'border-green-800/50' : hasRelevanceIssue ? 'border-yellow-800/40' : 'border-gray-700'} rounded-xl p-4 flex items-start gap-4 hover:border-gray-600 transition-all" data-id="${esc(supplier.id)}">
+<div class="supplier-card bg-gray-900 border ${cardBorder} rounded-xl p-4 flex items-start gap-4 hover:border-gray-600 transition-all" data-id="${esc(supplier.id)}">
   <!-- Checkbox -->
   <div class="flex-shrink-0 pt-0.5">
     <input
@@ -286,7 +311,8 @@ function buildSupplierCard(supplier) {
     <div class="flex items-start gap-2 flex-wrap">
       <h3 class="font-semibold text-white text-sm leading-tight">${esc(supplier.canonicalName)}</h3>
       ${isAnalyzed ? '<span class="text-xs bg-green-900/50 border border-green-700/50 text-green-300 px-2 py-0.5 rounded-full flex-shrink-0"><i class="fas fa-check-circle mr-1"></i>Analysed</span>' : ''}
-      ${hasRelevanceIssue ? '<span class="text-xs bg-yellow-900/40 border border-yellow-700/40 text-yellow-300 px-2 py-0.5 rounded-full flex-shrink-0"><i class="fas fa-exclamation-triangle mr-1"></i>Verify</span>' : ''}
+      ${industryBadge}
+      ${!isBorderline && !isWrongIndustry && hasRelevanceIssue ? '<span class="text-xs bg-yellow-900/40 border border-yellow-700/40 text-yellow-300 px-2 py-0.5 rounded-full flex-shrink-0"><i class="fas fa-exclamation-triangle mr-1"></i>Verify</span>' : ''}
     </div>
 
     <div class="flex items-center gap-3 mt-1 text-xs text-gray-400 flex-wrap">
@@ -298,7 +324,8 @@ function buildSupplierCard(supplier) {
 
     ${supplier.description ? `<p class="text-xs text-gray-500 mt-1.5 line-clamp-2">${esc(supplier.description)}</p>` : ''}
     ${supplier.productFit ? `<p class="text-xs text-blue-400/70 mt-1"><i class="fas fa-star mr-1"></i>${esc(supplier.productFit)}</p>` : ''}
-    ${hasRelevanceIssue ? `<p class="text-xs text-yellow-500/70 mt-1"><i class="fas fa-info-circle mr-1"></i>${esc(supplier.relevanceIssue)}</p>` : ''}
+    ${!isBorderline && !isWrongIndustry && hasRelevanceIssue ? `<p class="text-xs text-yellow-500/70 mt-1"><i class="fas fa-info-circle mr-1"></i>${esc(supplier.relevanceIssue)}</p>` : ''}
+    ${skipNotice}
   </div>
 
   <!-- Actions -->
@@ -307,7 +334,7 @@ function buildSupplierCard(supplier) {
       ? `<button onclick="openDetails('${esc(supplier.id)}')" class="bg-green-700 hover:bg-green-600 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap">
           <i class="fas fa-eye mr-1"></i>Details
         </button>`
-      : `<button onclick="analyzeOne('${esc(supplier.id)}')" class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap">
+      : `<button onclick="analyzeOne('${esc(supplier.id)}')" class="${skipBulk ? 'bg-gray-700 hover:bg-gray-600' : 'bg-blue-600 hover:bg-blue-500'} text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap">
           <i class="fas fa-microscope mr-1"></i>Analyse
         </button>`
     }
@@ -546,13 +573,17 @@ function updateDrawerHeader(profile) {
 
 async function loadDrawerSummary(vendorId) {
   const summaryEl = document.getElementById('drawer-summary');
-  summaryEl.innerHTML = '<div class="text-gray-500 text-xs italic p-2"><i class="fas fa-spinner fa-spin mr-1"></i>Generating AI procurement brief...</div>';
+  summaryEl.innerHTML = '<div class="text-gray-500 text-xs italic p-2"><i class="fas fa-spinner fa-spin mr-1"></i>Generating AI vendor spec profile...</div>';
   try {
     const res = await apiFetch(`/api/vendors/${vendorId}/details`, 'POST', {
       query: STATE.currentQuery,
       ...keyPayload(),
     });
-    if (res.summary) {
+
+    // Issue 3 Fix: Render structured VendorSpec card if spec data available
+    if (res.spec && Object.keys(res.spec).length > 0) {
+      summaryEl.innerHTML = renderVendorSpecCard(res.spec, res.summary);
+    } else if (res.summary) {
       summaryEl.innerHTML = renderMarkdown(res.summary);
     } else {
       summaryEl.innerHTML = '<div class="text-gray-500 text-xs italic p-2">No summary available yet.</div>';
@@ -560,6 +591,167 @@ async function loadDrawerSummary(vendorId) {
   } catch {
     summaryEl.innerHTML = '<div class="text-gray-500 text-xs italic p-2">Summary unavailable.</div>';
   }
+}
+
+/**
+ * Issue 3 Fix: Render a rich, structured VendorSpec card.
+ * Mirrors the gold-standard examples (McNally Bharat, Synergy Global Engineering).
+ * User can read all key info without visiting the vendor website.
+ */
+function renderVendorSpecCard(spec, summary) {
+  function val(v, fallback = null) {
+    if (!v || v === 'null' || v === 'Not found' || v === 'N/A') return fallback;
+    return v;
+  }
+  function tag(text, colorClass) {
+    if (!text) return '';
+    return `<span class="inline-block ${colorClass} text-xs px-2 py-0.5 rounded-full mr-1 mb-1">${esc(text)}</span>`;
+  }
+  function row(label, value, icon = '') {
+    if (!val(value)) return '';
+    return `<tr class="border-b border-gray-800/50">
+      <td class="py-1.5 pr-3 text-xs text-gray-400 whitespace-nowrap align-top">${icon ? `<i class="${icon} mr-1 text-gray-600"></i>` : ''}${esc(label)}</td>
+      <td class="py-1.5 text-xs text-white">${esc(value)}</td>
+    </tr>`;
+  }
+  function listTags(arr, colorClass) {
+    if (!arr || !arr.length) return '<span class="text-xs text-gray-600 italic">Not found</span>';
+    return arr.map(item => tag(item, colorClass)).join('');
+  }
+
+  const dataQualityColor = (spec.dataQuality || '').startsWith('High')
+    ? 'text-green-400' : (spec.dataQuality || '').startsWith('Medium')
+    ? 'text-yellow-400' : 'text-red-400';
+
+  let html = '';
+
+  // ── Executive Summary ──────────────────────────────────────────────────
+  if (summary) {
+    html += `<div class="bg-blue-950/40 border border-blue-800/40 rounded-xl p-4 mb-4">
+      <p class="text-xs text-blue-400 font-semibold mb-1.5"><i class="fas fa-robot mr-1.5"></i>AI PROCUREMENT BRIEF</p>
+      <p class="text-sm text-gray-200 leading-relaxed">${esc(summary)}</p>
+    </div>`;
+  }
+
+  // ── Data Quality Badge ─────────────────────────────────────────────────
+  if (val(spec.dataQuality)) {
+    html += `<div class="flex items-center gap-2 mb-3 text-xs">
+      <i class="fas fa-shield-alt ${dataQualityColor}"></i>
+      <span class="${dataQualityColor} font-medium">Data Quality: ${esc(spec.dataQuality)}</span>
+    </div>`;
+  }
+
+  // ── Company Overview ───────────────────────────────────────────────────
+  const hasCompany = val(spec.companyType) || val(spec.foundedYear) || val(spec.headOffice) || val(spec.employeeCount) || val(spec.annualRevenue);
+  if (hasCompany || (spec.marketFocus && spec.marketFocus.length)) {
+    html += `<div class="bg-gray-800/50 rounded-xl p-3.5 mb-3">
+      <p class="text-xs font-semibold text-blue-400 mb-2 flex items-center gap-1.5"><i class="fas fa-building"></i>Company Overview</p>
+      <table class="w-full">
+        ${row('Type', spec.companyType, 'fas fa-id-badge')}
+        ${row('Founded', spec.foundedYear, 'fas fa-calendar')}
+        ${row('In Business', spec.yearsInBusiness, 'fas fa-clock')}
+        ${row('Head Office', spec.headOffice, 'fas fa-map-marker-alt')}
+        ${row('Employees', spec.employeeCount, 'fas fa-users')}
+        ${row('Annual Revenue', spec.annualRevenue, 'fas fa-dollar-sign')}
+      </table>
+      ${(spec.manufacturingLocations && spec.manufacturingLocations.length) ? `
+        <div class="mt-2"><span class="text-xs text-gray-400 mr-1">Plants:</span>
+        ${listTags(spec.manufacturingLocations, 'bg-gray-700 text-gray-200')}</div>` : ''}
+      ${(spec.marketFocus && spec.marketFocus.length) ? `
+        <div class="mt-2"><span class="text-xs text-gray-400 mr-1">Markets:</span>
+        ${listTags(spec.marketFocus, 'bg-indigo-900/50 border border-indigo-700/40 text-indigo-300')}</div>` : ''}
+    </div>`;
+  }
+
+  // ── Product & Technical Specifications (the gold-standard spec table) ──
+  const hasTechSpec = val(spec.productName) || val(spec.capacityRange) || val(spec.driveType) || val(spec.powerRange);
+  if (hasTechSpec) {
+    html += `<div class="bg-gray-800/50 rounded-xl p-3.5 mb-3">
+      <p class="text-xs font-semibold text-teal-400 mb-2 flex items-center gap-1.5"><i class="fas fa-cogs"></i>Technical Specifications</p>
+      ${val(spec.productDescription) ? `<p class="text-xs text-gray-300 mb-2 leading-relaxed">${esc(spec.productDescription)}</p>` : ''}
+      ${(spec.productModels && spec.productModels.length) ? `
+        <div class="mb-2"><span class="text-xs text-gray-400 mr-1">Models:</span>
+        ${listTags(spec.productModels, 'bg-teal-900/30 border border-teal-700/40 text-teal-300')}</div>` : ''}
+      <div class="overflow-x-auto">
+        <table class="w-full">
+          <tbody class="divide-y divide-gray-700/30">
+            ${row('Product', spec.productName, 'fas fa-box')}
+            ${row('Capacity Range', spec.capacityRange, 'fas fa-tachometer-alt')}
+            ${row('Max Lift Height', spec.maxLiftHeight, 'fas fa-arrows-alt-v')}
+            ${row('Max Length', spec.maxConveyingLength, 'fas fa-ruler-horizontal')}
+            ${row('Drive Type', spec.driveType, 'fas fa-bolt')}
+            ${row('Power Range', spec.powerRange, 'fas fa-plug')}
+            ${row('Belt/Chain Speed', spec.beltChainSpeed, 'fas fa-tachometer-alt')}
+            ${row('Bucket Size', spec.bucketSize, 'fas fa-ruler')}
+            ${row('Bucket Material', spec.bucketMaterial, 'fas fa-cubes')}
+            ${row('Casing', spec.casing, 'fas fa-shield-alt')}
+            ${row('Inclination', spec.inclination, 'fas fa-level-up-alt')}
+            ${row('Temp. Range', spec.temperatureRange, 'fas fa-thermometer-half')}
+            ${row('Customizable', spec.customizable, 'fas fa-sliders-h')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+
+  // ── Quality & Safety ───────────────────────────────────────────────────
+  const hasCerts = (spec.certifications && spec.certifications.length) || (spec.qualityStandards && spec.qualityStandards.length) || (spec.safetyFeatures && spec.safetyFeatures.length);
+  if (hasCerts) {
+    html += `<div class="bg-gray-800/50 rounded-xl p-3.5 mb-3">
+      <p class="text-xs font-semibold text-purple-400 mb-2 flex items-center gap-1.5"><i class="fas fa-certificate"></i>Quality & Safety</p>
+      ${(spec.certifications && spec.certifications.length) ? `
+        <div class="mb-2"><span class="text-xs text-gray-400 block mb-1">Certifications:</span>
+        ${listTags(spec.certifications, 'bg-purple-900/40 border border-purple-700/50 text-purple-300')}</div>` : ''}
+      ${(spec.qualityStandards && spec.qualityStandards.length) ? `
+        <div class="mb-2"><span class="text-xs text-gray-400 block mb-1">Standards:</span>
+        ${listTags(spec.qualityStandards, 'bg-blue-900/30 border border-blue-700/40 text-blue-300')}</div>` : ''}
+      ${(spec.safetyFeatures && spec.safetyFeatures.length) ? `
+        <div><span class="text-xs text-gray-400 block mb-1">Safety Features:</span>
+        ${listTags(spec.safetyFeatures, 'bg-green-900/30 border border-green-700/40 text-green-300')}</div>` : ''}
+    </div>`;
+  }
+
+  // ── Business Info & Track Record ───────────────────────────────────────
+  const hasBiz = (spec.clientsServed && spec.clientsServed.length) || val(spec.minOrderQty) || val(spec.leadTime) || val(spec.warrantyPeriod) || (spec.exportCountries && spec.exportCountries.length);
+  if (hasBiz) {
+    html += `<div class="bg-gray-800/50 rounded-xl p-3.5 mb-3">
+      <p class="text-xs font-semibold text-orange-400 mb-2 flex items-center gap-1.5"><i class="fas fa-handshake"></i>Business & Track Record</p>
+      <table class="w-full mb-2">
+        ${row('Min Order', spec.minOrderQty, 'fas fa-shopping-cart')}
+        ${row('Lead Time', spec.leadTime, 'fas fa-clock')}
+        ${row('Warranty', spec.warrantyPeriod, 'fas fa-shield-alt')}
+      </table>
+      ${(spec.clientsServed && spec.clientsServed.length) ? `
+        <div class="mb-2"><span class="text-xs text-gray-400 block mb-1">Key Clients:</span>
+        ${listTags(spec.clientsServed, 'bg-orange-900/30 border border-orange-700/40 text-orange-300')}</div>` : ''}
+      ${(spec.exportCountries && spec.exportCountries.length) ? `
+        <div><span class="text-xs text-gray-400 block mb-1">Export Markets:</span>
+        ${listTags(spec.exportCountries, 'bg-gray-700 text-gray-200')}</div>` : ''}
+    </div>`;
+  }
+
+  // ── Contact Details ────────────────────────────────────────────────────
+  const hasContact = val(spec.contactEmail) || val(spec.contactPhone) || val(spec.website);
+  if (hasContact) {
+    html += `<div class="bg-gray-800/50 rounded-xl p-3.5 mb-3">
+      <p class="text-xs font-semibold text-green-400 mb-2 flex items-center gap-1.5"><i class="fas fa-address-card"></i>Contact</p>
+      <div class="space-y-1.5">
+        ${val(spec.contactEmail) ? `<div class="flex items-center gap-2"><i class="fas fa-envelope text-gray-500 text-xs w-4"></i><a href="mailto:${esc(spec.contactEmail)}" class="text-blue-400 hover:underline text-xs">${esc(spec.contactEmail)}</a></div>` : ''}
+        ${val(spec.contactPhone) ? `<div class="flex items-center gap-2"><i class="fas fa-phone text-gray-500 text-xs w-4"></i><span class="text-white text-xs">${esc(spec.contactPhone)}</span></div>` : ''}
+        ${val(spec.website) ? `<div class="flex items-center gap-2"><i class="fas fa-globe text-gray-500 text-xs w-4"></i><a href="${esc(spec.website)}" target="_blank" class="text-blue-400 hover:underline text-xs">${esc(spec.website)}</a></div>` : ''}
+      </div>
+    </div>`;
+  }
+
+  // ── Missing Fields notice ─────────────────────────────────────────────
+  if (spec.missingFields && spec.missingFields.length > 0) {
+    html += `<div class="bg-gray-900/60 border border-gray-700/50 rounded-xl p-3 mb-3">
+      <p class="text-xs text-gray-500 mb-1.5"><i class="fas fa-exclamation-circle mr-1 text-yellow-600"></i>Fields not found in scraped data:</p>
+      <p class="text-xs text-gray-600">${spec.missingFields.slice(0, 8).map(f => esc(f)).join(' · ')}</p>
+    </div>`;
+  }
+
+  return html || '<div class="text-gray-500 text-xs italic p-2">No structured data extracted yet.</div>';
 }
 
 function showDrawerAnalyzing(show, stage = '') {
@@ -1032,9 +1224,11 @@ function esc(str) {
 function renderMarkdown(text) {
   if (!text) return '';
   return esc(text)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/^- (.+)$/gm, '<li class="ml-4 list-disc">$1</li>')
-    .replace(/\n\n/g, '</p><p class="mt-2">')
+    .replace(/^## (.+)$/gm, '<h3 class="text-sm font-semibold text-blue-400 mt-3 mb-1">$1</h3>')
+    .replace(/^### (.+)$/gm, '<h4 class="text-xs font-semibold text-gray-300 mt-2 mb-0.5">$1</h4>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong class="text-white">$1</strong>')
+    .replace(/^- (.+)$/gm, '<li class="ml-4 list-disc text-gray-300 text-sm">$1</li>')
+    .replace(/\n\n/g, '</p><p class="mt-2 text-sm text-gray-300">')
     .replace(/\n/g, '<br>');
 }
 
